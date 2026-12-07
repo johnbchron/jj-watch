@@ -1,8 +1,6 @@
 mod log_widget;
 mod status_line_widget;
 
-use std::time::Duration;
-
 use crossterm::event::{
   Event, EventStream, KeyCode, KeyModifiers, MouseEventKind,
 };
@@ -24,8 +22,6 @@ pub struct App {
 }
 
 impl App {
-  const FRAMES_PER_SECOND: f32 = 60.0;
-
   pub fn new(config: Config) -> Self {
     App {
       should_quit: false,
@@ -37,20 +33,22 @@ impl App {
   pub async fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
     self.log_widget.run(self.config.clone());
 
-    let period = Duration::from_secs_f32(1.0 / Self::FRAMES_PER_SECOND);
-    let mut interval = tokio::time::interval(period);
+    let log_changed = self.log_widget.changed();
     let mut events = EventStream::new();
 
+    // only redraw when something visible may have changed
+    let mut needs_redraw = true;
     while !self.should_quit {
-      tokio::select! {
-          _ = interval.tick() => {
-            terminal
-              .draw(|frame| self.render(frame))
-              .into_diagnostic()
-              .context("failed to draw frame")?;
-          },
-          Some(Ok(event)) = events.next() => self.handle_event(&event),
+      if needs_redraw {
+        terminal
+          .draw(|frame| self.render(frame))
+          .into_diagnostic()
+          .context("failed to draw frame")?;
       }
+      needs_redraw = tokio::select! {
+          _ = log_changed.notified() => true,
+          Some(Ok(event)) = events.next() => self.handle_event(&event),
+      };
     }
     Ok(())
   }
@@ -64,7 +62,8 @@ impl App {
     frame.render_widget(StatusLineWidget, page_splits[1]);
   }
 
-  fn handle_event(&mut self, event: &Event) {
+  /// Handles an input event, returning whether a redraw is needed.
+  fn handle_event(&mut self, event: &Event) -> bool {
     if let Some(key) = event.as_key_press_event() {
       match key.code {
         KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
@@ -73,13 +72,17 @@ impl App {
         }
         _ => {}
       }
+      return false;
     }
-    if let Event::Mouse(mouse) = event {
-      match mouse.kind {
+    match event {
+      Event::Mouse(mouse) => match mouse.kind {
         MouseEventKind::ScrollUp => self.log_widget.scroll_up(3),
         MouseEventKind::ScrollDown => self.log_widget.scroll_down(3),
-        _ => {}
-      }
+        _ => return false,
+      },
+      Event::Resize(..) => {}
+      _ => return false,
     }
+    true
   }
 }

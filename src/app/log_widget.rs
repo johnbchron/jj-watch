@@ -10,11 +10,12 @@ use ansi_to_tui::IntoText;
 use ratatui::{
   layout::Rect,
   prelude::*,
-  widgets::{
-    Block, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-  },
+  widgets::{Block, Padding, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::{
+  sync::Notify,
+  time::{MissedTickBehavior, interval},
+};
 
 use crate::config::Config;
 
@@ -24,6 +25,8 @@ pub struct JjLogWidget {
   reverse_lines: bool,
   padding:       Padding,
   scroll_offset: Arc<AtomicU16>,
+  /// Signalled whenever the output changes and needs to be redrawn.
+  changed:       Arc<Notify>,
 }
 
 impl Default for JjLogWidget {
@@ -33,6 +36,7 @@ impl Default for JjLogWidget {
       reverse_lines: true,
       padding:       Padding::uniform(1),
       scroll_offset: Arc::new(AtomicU16::new(0)),
+      changed:       Arc::new(Notify::new()),
     }
   }
 }
@@ -53,6 +57,9 @@ impl JjLogWidget {
 }
 
 impl JjLogWidget {
+  /// A handle that is notified whenever the output changes.
+  pub(super) fn changed(&self) -> Arc<Notify> { self.changed.clone() }
+
   pub(super) fn run(&self, config: Config) {
     let this = self.clone();
     tokio::spawn(this.update_runner(config));
@@ -77,12 +84,17 @@ impl JjLogWidget {
       },
     };
 
-    {
+    let changed = {
       let mut lock = self
         .state
         .write()
         .expect("failed to lock `JjLogWidget` state");
+      let changed = *lock != result;
       *lock = result;
+      changed
+    };
+    if changed {
+      self.changed.notify_one();
     }
   }
 
@@ -106,15 +118,19 @@ impl Widget for &JjLogWidget {
   where
     Self: Sized,
   {
-    let content = match &(*self
+    let state = self
       .state
       .read()
-      .expect("failed to lock `JjLogWidget` state"))
-    {
-      JjLogState::Success { stdout } => stdout.clone(),
-      JjLogState::Failure { stderr, .. } => stderr.clone(),
-      JjLogState::Error { message } => message.clone(),
-      JjLogState::Unpopulated => Text::from(Span::raw("No data yet")),
+      .expect("failed to lock `JjLogWidget` state");
+    let placeholder;
+    let content = match &*state {
+      JjLogState::Success { stdout } => stdout,
+      JjLogState::Failure { stderr, .. } => stderr,
+      JjLogState::Error { message } => message,
+      JjLogState::Unpopulated => {
+        placeholder = Text::raw("No data yet");
+        &placeholder
+      }
     };
 
     let block = Block::new().padding(self.padding);
@@ -145,9 +161,20 @@ impl Widget for &JjLogWidget {
       content_area.height = line_count;
     }
 
-    Paragraph::new(content)
-      .scroll((scroll_offset, 0))
-      .render(content_area, buf);
+    // render only the visible lines, borrowing them from the state
+    let visible_lines = content
+      .lines
+      .iter()
+      .skip(scroll_offset as usize)
+      .take(content_area.height as usize);
+    for (row, line) in (content_area.y..).zip(visible_lines) {
+      let line_area = Rect {
+        y: row,
+        height: 1,
+        ..content_area
+      };
+      line.render(line_area, buf);
+    }
 
     if max_scroll > 0 {
       let mut scrollbar_state =
@@ -163,7 +190,7 @@ impl Widget for &JjLogWidget {
   }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 enum JjLogState {
   Success {
     stdout: Text<'static>,
