@@ -1,5 +1,5 @@
 use std::{
-  process::ExitStatus,
+  process::{ExitStatus, Output},
   sync::{
     Arc, RwLock,
     atomic::{AtomicU16, Ordering},
@@ -7,7 +7,6 @@ use std::{
 };
 
 use ansi_to_tui::IntoText;
-use miette::{Context, IntoDiagnostic};
 use ratatui::{
   layout::Rect,
   prelude::*,
@@ -68,23 +67,10 @@ impl JjLogWidget {
   }
 
   async fn update(self, config: Config) {
-    let output = config
-      .command()
-      .output()
-      .await
-      .into_diagnostic()
-      .context("failed to run `jj log` command")
-      .unwrap();
-
-    let stdout = text_from_ansi_bytes(&output.stdout);
-    let stderr = text_from_ansi_bytes(&output.stderr);
-
-    let result = match output.status.success() {
-      true => JjLogState::Success { stdout },
-      false => JjLogState::Failure {
-        _stdout: stdout,
-        stderr,
-        _exit_status: output.status,
+    let result = match config.command().output().await {
+      Ok(output) => Self::state_from_output(output),
+      Err(error) => JjLogState::Error {
+        message: Text::raw(format!("failed to run `jj log`: {error}")),
       },
     };
 
@@ -94,6 +80,20 @@ impl JjLogWidget {
         .write()
         .expect("failed to lock `JjLogWidget` state");
       *lock = result;
+    }
+  }
+
+  fn state_from_output(output: Output) -> JjLogState {
+    let stdout = text_from_ansi_bytes(&output.stdout);
+    let stderr = text_from_ansi_bytes(&output.stderr);
+
+    match output.status.success() {
+      true => JjLogState::Success { stdout },
+      false => JjLogState::Failure {
+        _stdout: stdout,
+        stderr,
+        _exit_status: output.status,
+      },
     }
   }
 }
@@ -110,6 +110,7 @@ impl Widget for &JjLogWidget {
     {
       JjLogState::Success { stdout } => stdout.clone(),
       JjLogState::Failure { stderr, .. } => stderr.clone(),
+      JjLogState::Error { message } => message.clone(),
       JjLogState::Unpopulated => Text::from(Span::raw("No data yet")),
     };
 
@@ -169,6 +170,10 @@ enum JjLogState {
     stderr:       Text<'static>,
     _exit_status: ExitStatus,
   },
+  /// `jj log` could not be run at all, e.g. because `jj` is not on `PATH`.
+  Error {
+    message: Text<'static>,
+  },
   #[default]
   Unpopulated,
 }
@@ -181,9 +186,6 @@ fn text_from_ansi_bytes(data: &[u8]) -> Text<'static> {
     .collect::<Vec<_>>()
     .join("");
 
-  string
-    .into_text()
-    .into_diagnostic()
-    .context("failed to parse ANSI from `jj log` stdout")
-    .unwrap()
+  // fall back to the raw text rather than losing the output entirely
+  string.into_text().unwrap_or_else(|_| Text::raw(string))
 }
