@@ -29,6 +29,10 @@ pub struct JjLogWidget {
   scroll_offset: Arc<AtomicU16>,
   /// Height of the visible log area as of the last render.
   page_height:   Arc<AtomicU16>,
+  /// Width of the visible log area as of the last render.
+  width:         Arc<AtomicU16>,
+  /// Signalled to run `jj log` again straight away, e.g. after a resize.
+  rerun:         Arc<Notify>,
   /// Signalled whenever the output or status changes and needs a redraw.
   changed:       Arc<Notify>,
 }
@@ -42,6 +46,8 @@ impl Default for JjLogWidget {
       padding:       Padding::uniform(1),
       scroll_offset: Arc::new(AtomicU16::new(0)),
       page_height:   Arc::new(AtomicU16::new(0)),
+      width:         Arc::new(AtomicU16::new(0)),
+      rerun:         Arc::new(Notify::new()),
       changed:       Arc::new(Notify::new()),
     }
   }
@@ -105,7 +111,10 @@ impl JjLogWidget {
     // instead of firing the missed ticks back to back
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-      interval.tick().await;
+      tokio::select! {
+        _ = interval.tick() => {}
+        _ = self.rerun.notified() => interval.reset(),
+      }
       self.clone().update(config.clone()).await;
     }
   }
@@ -127,7 +136,8 @@ impl JjLogWidget {
   }
 
   async fn update(self, config: Config) {
-    let command = config.command().output();
+    let width = self.width.load(Ordering::Relaxed);
+    let command = config.command(width).output();
     tokio::pin!(command);
     let output = tokio::select! {
       output = &mut command => output,
@@ -218,6 +228,11 @@ impl Widget for &JjLogWidget {
     self
       .page_height
       .store(content_area.height, Ordering::Relaxed);
+    // `jj log` output depends on the width, so re-run it when that changes
+    let old_width = self.width.swap(content_area.width, Ordering::Relaxed);
+    if old_width != content_area.width {
+      self.rerun.notify_one();
+    }
 
     let max_scroll = line_count.saturating_sub(content_area.height);
     let scroll_offset = self

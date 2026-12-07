@@ -37,8 +37,15 @@ impl Config {
       .expect("failed to get read lock on config")
   }
 
-  pub fn command(&self) -> Command {
+  /// Builds the `jj log` command. `width` is the width of the pane the
+  /// output is shown in, or 0 if not yet known.
+  pub fn command(&self, width: u16) -> Command {
     let mut command = Command::new("jj");
+    // jj can't see the terminal size through a pipe, but honours `COLUMNS`
+    // when wrapping (e.g. with `ui.log-word-wrap`)
+    if width > 0 {
+      command.env("COLUMNS", width.to_string());
+    }
 
     let config = self.read();
 
