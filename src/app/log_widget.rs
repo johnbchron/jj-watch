@@ -25,6 +25,8 @@ pub struct JjLogWidget {
   reverse_lines: bool,
   padding:       Padding,
   scroll_offset: Arc<AtomicU16>,
+  /// Height of the visible log area as of the last render.
+  page_height:   Arc<AtomicU16>,
   /// Signalled whenever the output changes and needs to be redrawn.
   changed:       Arc<Notify>,
 }
@@ -36,6 +38,7 @@ impl Default for JjLogWidget {
       reverse_lines: true,
       padding:       Padding::uniform(1),
       scroll_offset: Arc::new(AtomicU16::new(0)),
+      page_height:   Arc::new(AtomicU16::new(0)),
       changed:       Arc::new(Notify::new()),
     }
   }
@@ -50,9 +53,22 @@ impl JjLogWidget {
   }
 
   pub(super) fn scroll_down(&self, lines: u16) {
+    // saturate rather than wrap; rendering clamps to the real maximum
+    let current = self.scroll_offset.load(Ordering::Relaxed);
     self
       .scroll_offset
-      .fetch_add(lines, Ordering::Relaxed);
+      .store(current.saturating_add(lines), Ordering::Relaxed);
+  }
+
+  pub(super) fn scroll_to_top(&self) {
+    self.scroll_offset.store(0, Ordering::Relaxed);
+  }
+
+  pub(super) fn scroll_to_bottom(&self) { self.scroll_down(u16::MAX); }
+
+  /// The number of lines visible at once, for page-wise scrolling.
+  pub(super) fn page_height(&self) -> u16 {
+    self.page_height.load(Ordering::Relaxed).max(1)
   }
 }
 
@@ -145,6 +161,10 @@ impl Widget for &JjLogWidget {
     let scrollbar_area = inner;
     let mut content_area = inner;
     content_area.width = content_area.width.saturating_sub(1);
+
+    self
+      .page_height
+      .store(content_area.height, Ordering::Relaxed);
 
     let max_scroll = line_count.saturating_sub(content_area.height);
     let scroll_offset = self
