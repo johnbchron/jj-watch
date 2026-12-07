@@ -14,7 +14,7 @@ use ratatui::{
     Block, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
   },
 };
-use tokio::time::interval;
+use tokio::time::{MissedTickBehavior, interval};
 
 use crate::config::Config;
 
@@ -60,6 +60,9 @@ impl JjLogWidget {
 
   async fn update_runner(self, config: Config) {
     let mut interval = interval(config.log_command_duration());
+    // if a run overruns the period, wait a full period before the next one
+    // instead of firing the missed ticks back to back
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
       interval.tick().await;
       self.clone().update(config.clone()).await;
