@@ -17,15 +17,15 @@ pub struct Config {
 #[derive(Debug)]
 struct ConfigInner {
   log_command_period: Duration,
-  no_snapshot:        bool,
+  snapshot:           bool,
 }
 
 impl Config {
   pub fn from_args_and_env(args: &Args) -> Result<Self> {
     Ok(Config {
       inner: Arc::new(RwLock::new(ConfigInner {
-        log_command_period: Duration::from_secs(1),
-        no_snapshot:        args.no_snapshot,
+        log_command_period: Duration::from_secs(2),
+        snapshot:           args.snapshot,
       })),
     })
   }
@@ -43,7 +43,7 @@ impl Config {
     let config = self.read();
 
     let mut args = vec!["log"];
-    if config.no_snapshot {
+    if !config.snapshot {
       args.push("--ignore-working-copy");
     }
     args.extend(["--color", "always"]);
