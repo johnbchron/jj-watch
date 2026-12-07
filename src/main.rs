@@ -23,11 +23,20 @@ async fn main() -> Result<()> {
   let app = App::new(config);
 
   let terminal = ratatui::init();
+  // restores the terminal on every exit path, including early returns
+  let _guard = TerminalGuard;
   execute!(stdout(), EnableMouseCapture)
     .into_diagnostic()
     .context("failed to enable mouse capture")?;
-  let app_result = app.run(terminal).await;
-  let _ = execute!(stdout(), DisableMouseCapture);
-  ratatui::restore();
-  app_result
+  app.run(terminal).await
+}
+
+/// Undoes the terminal setup when dropped.
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+  fn drop(&mut self) {
+    let _ = execute!(stdout(), DisableMouseCapture);
+    ratatui::restore();
+  }
 }
