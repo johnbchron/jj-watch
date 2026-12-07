@@ -4,6 +4,7 @@ use std::{
     Arc, RwLock,
     atomic::{AtomicU16, Ordering},
   },
+  time::Duration,
 };
 
 use ansi_to_tui::IntoText;
@@ -14,7 +15,7 @@ use ratatui::{
 };
 use tokio::{
   sync::Notify,
-  time::{MissedTickBehavior, interval},
+  time::{MissedTickBehavior, interval, sleep},
 };
 
 use crate::config::Config;
@@ -22,12 +23,13 @@ use crate::config::Config;
 #[derive(Clone)]
 pub struct JjLogWidget {
   state:         Arc<RwLock<JjLogState>>,
+  status:        Arc<RwLock<RefreshStatus>>,
   reverse_lines: bool,
   padding:       Padding,
   scroll_offset: Arc<AtomicU16>,
   /// Height of the visible log area as of the last render.
   page_height:   Arc<AtomicU16>,
-  /// Signalled whenever the output changes and needs to be redrawn.
+  /// Signalled whenever the output or status changes and needs a redraw.
   changed:       Arc<Notify>,
 }
 
@@ -35,6 +37,7 @@ impl Default for JjLogWidget {
   fn default() -> Self {
     JjLogWidget {
       state:         Default::default(),
+      status:        Default::default(),
       reverse_lines: true,
       padding:       Padding::uniform(1),
       scroll_offset: Arc::new(AtomicU16::new(0)),
@@ -72,8 +75,23 @@ impl JjLogWidget {
   }
 }
 
+/// What the status line shows about `jj log` runs.
+#[derive(Clone, Default)]
+pub(super) struct RefreshStatus {
+  /// Local time of day at which the last run finished.
+  pub last_refresh: Option<jiff::civil::Time>,
+  /// Set while a run is taking noticeably long.
+  pub in_progress:  bool,
+  /// A short description of why the last run failed, if it did.
+  pub failure:      Option<String>,
+}
+
 impl JjLogWidget {
-  /// A handle that is notified whenever the output changes.
+  /// How long a run may take before the status line says it is running.
+  /// Shorter runs aren't shown, so the indicator doesn't flicker.
+  const SLOW_RUN: Duration = Duration::from_millis(300);
+
+  /// A handle that is notified whenever the output or status changes.
   pub(super) fn changed(&self) -> Arc<Notify> { self.changed.clone() }
 
   pub(super) fn run(&self, config: Config) {
@@ -92,26 +110,61 @@ impl JjLogWidget {
     }
   }
 
+  pub(super) fn status(&self) -> RefreshStatus {
+    self
+      .status
+      .read()
+      .expect("failed to lock `JjLogWidget` status")
+      .clone()
+  }
+
+  fn update_status(&self, f: impl FnOnce(&mut RefreshStatus)) {
+    f(&mut self
+      .status
+      .write()
+      .expect("failed to lock `JjLogWidget` status"));
+    self.changed.notify_one();
+  }
+
   async fn update(self, config: Config) {
-    let result = match config.command().output().await {
+    let command = config.command().output();
+    tokio::pin!(command);
+    let output = tokio::select! {
+      output = &mut command => output,
+      _ = sleep(Self::SLOW_RUN) => {
+        self.update_status(|status| status.in_progress = true);
+        command.await
+      }
+    };
+
+    let result = match output {
       Ok(output) => Self::state_from_output(output),
       Err(error) => JjLogState::Error {
         message: Text::raw(format!("failed to run `jj log`: {error}")),
       },
     };
-
-    let changed = {
-      let mut lock = self
-        .state
-        .write()
-        .expect("failed to lock `JjLogWidget` state");
-      let changed = *lock != result;
-      *lock = result;
-      changed
+    let failure = match &result {
+      JjLogState::Failure { exit_status, .. } => {
+        Some(match exit_status.code() {
+          Some(code) => format!("jj log exited with code {code}"),
+          None => "jj log was killed".to_owned(),
+        })
+      }
+      JjLogState::Error { .. } => Some("couldn't run jj log".to_owned()),
+      JjLogState::Success { .. } | JjLogState::Unpopulated => None,
     };
-    if changed {
-      self.changed.notify_one();
-    }
+
+    *self
+      .state
+      .write()
+      .expect("failed to lock `JjLogWidget` state") = result;
+    self.update_status(|status| {
+      *status = RefreshStatus {
+        last_refresh: Some(jiff::Zoned::now().time()),
+        in_progress: false,
+        failure,
+      }
+    });
   }
 
   fn state_from_output(output: Output) -> JjLogState {
@@ -123,7 +176,7 @@ impl JjLogWidget {
       false => JjLogState::Failure {
         _stdout: stdout,
         stderr,
-        _exit_status: output.status,
+        exit_status: output.status,
       },
     }
   }
@@ -210,15 +263,15 @@ impl Widget for &JjLogWidget {
   }
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 enum JjLogState {
   Success {
     stdout: Text<'static>,
   },
   Failure {
-    _stdout:      Text<'static>,
-    stderr:       Text<'static>,
-    _exit_status: ExitStatus,
+    _stdout:     Text<'static>,
+    stderr:      Text<'static>,
+    exit_status: ExitStatus,
   },
   /// `jj log` could not be run at all, e.g. because `jj` is not on `PATH`.
   Error {

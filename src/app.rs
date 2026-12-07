@@ -59,7 +59,12 @@ impl App {
         .split(frame.area());
 
     frame.render_widget(&self.log_widget, page_splits[0]);
-    frame.render_widget(StatusLineWidget, page_splits[1]);
+    frame.render_widget(
+      StatusLineWidget {
+        status: self.log_widget.status(),
+      },
+      page_splits[1],
+    );
   }
 
   /// Handles an input event, returning whether a redraw is needed.

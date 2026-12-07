@@ -4,7 +4,31 @@ use ratatui::{
   widgets::{Block, Padding},
 };
 
-pub struct StatusLineWidget;
+use super::log_widget::RefreshStatus;
+
+pub struct StatusLineWidget {
+  pub status: RefreshStatus,
+}
+
+impl StatusLineWidget {
+  fn refresh_line(&self) -> Line<'static> {
+    let mut spans = Vec::new();
+    if self.status.in_progress {
+      spans.push(Span::from("refreshing… ").fg(Color::Yellow));
+    }
+    if let Some(failure) = &self.status.failure {
+      spans.push(Span::from(format!("✗ {failure} ")).fg(Color::Red).bold());
+    }
+    match &self.status.last_refresh {
+      Some(time) => spans.push(
+        Span::from(format!("updated {}", time.strftime("%H:%M:%S")))
+          .fg(Color::Gray),
+      ),
+      None => spans.push(Span::from("waiting for jj log").fg(Color::Gray)),
+    }
+    Line::from(spans).right_aligned()
+  }
+}
 
 impl Widget for StatusLineWidget {
   fn render(self, area: Rect, buf: &mut Buffer)
@@ -16,17 +40,21 @@ impl Widget for StatusLineWidget {
       .padding(Padding::horizontal(1));
     (&block).render(area, buf);
 
-    let quit_message = Span::from("`q` or `<esc>` to quit");
+    let help = Line::from("q quit · j/k scroll");
     let title = Line::from("jj-watch").bold().centered().fg(Color::Red);
+    let refresh = self.refresh_line();
 
+    // equal-width sides keep the title centered
+    let side_width = help.width().max(refresh.width()) as u16;
     let status_line_splits = Layout::horizontal([
-      Constraint::Length(quit_message.content.len() as _),
+      Constraint::Length(side_width),
       Constraint::Fill(1),
-      Constraint::Length(quit_message.content.len() as _),
+      Constraint::Length(side_width),
     ])
     .split(block.inner(area));
 
-    quit_message.render(status_line_splits[0], buf);
+    help.render(status_line_splits[0], buf);
     title.render(status_line_splits[1], buf);
+    refresh.render(status_line_splits[2], buf);
   }
 }

@@ -7,6 +7,7 @@ version = "0.1.0"
 ansi-to-tui = "7.0.0"
 clap = { version = "4.5.40", features = ["derive"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
+jiff = "0.2"
 miette = { version = "7.6", features = [ "fancy" ] }
 ratatui = "0.29.0"
 tokio = { version = "1.46.1", features = ["full"] }
