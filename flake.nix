@@ -14,10 +14,10 @@
 
   outputs = { nixpkgs, rust-overlay, devshell, flake-utils, crane, ... }: let
     # define jj-watch in an overlay
-    overlay = prev: final: let
-      prev' = prev.extend (import rust-overlay);
+    overlay = final: prev: let
+      final' = final.extend (import rust-overlay);
     in {
-      jj-watch = prev'.callPackage ./package.nix { inherit crane; };
+      jj-watch = final'.callPackage ./package.nix { inherit crane; };
     };
 
     per-system = flake-utils.lib.eachDefaultSystem (system: let
